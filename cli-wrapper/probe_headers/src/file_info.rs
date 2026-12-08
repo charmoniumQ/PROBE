@@ -470,7 +470,6 @@ impl From<&str> for NameEmail {
 
 pub fn from_files(files: &HashSet<PathBuf>) -> AllFileInfo {
     let db = magic_db::global().ok();
-    eprintln!("N files: {}", files.len());
     let file_infos: HashMap<PathBuf, FileInfo> = files
         .iter()
         .filter(|path| {
@@ -480,12 +479,10 @@ pub fn from_files(files: &HashSet<PathBuf>) -> AllFileInfo {
         })
         .map(|file| (file.clone(), crate::file_info::get_file_info(file, db)))
         .collect();
-    eprintln!("N file_infos: {}", file_infos.len());
     let venv_paths = file_infos
         .values()
         .filter_map(|file_info| file_info.venv_path.clone())
         .collect::<HashSet<_>>();
-    eprintln!("N venvs: {}", venv_paths.len());
     let venvs = venv_paths
         .into_iter()
         .map(|(venv_root, site_packages)| {
@@ -499,7 +496,6 @@ pub fn from_files(files: &HashSet<PathBuf>) -> AllFileInfo {
         .values()
         .filter_map(|file_info| file_info.deb_package.clone())
         .collect::<HashSet<_>>();
-    eprintln!("N deb_pkg_paths: {}", deb_pkg_paths.len());
     let deb_pkgs = deb_pkg_paths
         .into_iter()
         .map(|deb_package_name| {
@@ -521,12 +517,10 @@ pub fn from_files(files: &HashSet<PathBuf>) -> AllFileInfo {
             )
         })
         .collect::<HashMap<String, RpmPkg>>();
-    eprintln!("N rpm_pkgs: {}", rpm_pkgs.len());
     let git_repo_paths = file_infos
         .values()
         .filter_map(|file_info| file_info.git_repo.clone())
         .collect::<HashSet<_>>();
-    eprintln!("N git_paths: {}", git_repo_paths.len());
     let git_repos = git_repo_paths
         .into_iter()
         .map(|git_repo| (git_repo.clone(), git_info(&git_repo).unwrap()))
