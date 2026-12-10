@@ -1,9 +1,11 @@
+import json
 import os
 import pathlib
 import random
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import typing
@@ -13,8 +15,10 @@ import rich.console
 import typer
 
 from . import ptypes
-from .headers import AT_FDCWD, Close, Exec, InitExecEpoch, Op, Open, OpenNumber, PathArg
+from .headers import Exec, InitExecEpoch, Op, Open, PathArg
 from .ptypes import InodeVersion, Pid, ProbeLog, initial_exec_no
+
+type InodeKey = tuple[int, int, int]
 
 
 def build_oci_image(
@@ -29,16 +33,7 @@ def build_oci_image(
     if root_pid is None:
         console.print("Could not find root process; Are you sure this probe_log is valid?")
         raise typer.Exit(code=1)
-    first_op = (
-        probe_log.processes[root_pid]
-        .execs[initial_exec_no]
-        .threads[root_pid.main_thread()]
-        .ops[0]
-        .data
-    )
-    if not isinstance(first_op, InitExecEpoch):
-        console.print("First op is not InitExecEpoch. Are you sure this probe_log is valid?")
-        raise typer.Exit(code=1)
+    init_exec = get_root_init_exec(probe_log, root_pid, console)
     with tempfile.TemporaryDirectory() as _tmpdir:
         tmpdir = pathlib.Path(_tmpdir)
         copy_file_closure(
@@ -48,8 +43,9 @@ def build_oci_image(
             verbose=verbose,
             console=console,
         )
-        # TODO: smartly show errors when shelling out to $cmd fails.
-        if not shutil.which("buildah"):
+
+        buildah = os.environ.get("PROBE_BUILDAH") or shutil.which("buildah")
+        if buildah is None:
             console.print(
                 "Buildah not found; should be included in probe-bundled? for other packages, please install Buildah separately",
                 style="red",
@@ -58,137 +54,183 @@ def build_oci_image(
 
         # Start container
         container_id = f"probe-{random.randint(0, 2**32 - 1):08x}"
-        if verbose:
-            console.print(shlex.join(["buildah", "from", "--name", container_id, "scratch"]))
-        subprocess.run(
-            ["buildah", "from", "--name", container_id, "scratch"],
-            check=True,
-            capture_output=not verbose,
-            text=True,
+        _run(
+            [buildah, "from", "--name", container_id, "scratch"],
+            console=console,
+            verbose=verbose,
         )
 
         # Copy relevant files
-        if verbose:
-            console.print(shlex.join(["buildah", "copy", container_id, str(tmpdir), "/"]))
-        subprocess.run(
-            ["buildah", "copy", container_id, str(tmpdir), "/"],
-            check=True,
-            capture_output=not verbose,
-            text=True,
+        _run(
+            [buildah, "copy", container_id, str(tmpdir), "/"],
+            console=console,
+            verbose=verbose,
         )
 
         # Set up other config (env, cmd, entrypoint)
-        pid = get_root_pid(probe_log)
-        if pid is None:
-            console.print("Could not find root process; Are you sure this probe_log is valid?")
-            raise typer.Exit(code=1)
-        last_op = (
-            probe_log.processes[pid].execs[initial_exec_no].threads[pid.main_thread()].ops[-1].data
-        )
-        if not isinstance(last_op, Exec):
-            console.print(f"Last op is not Exec: {last_op}. Are you sure this probe_log is valid?")
-            raise typer.Exit(code=1)
-        args = [arg.decode() for arg in last_op.argv]
+        args = [os.fsdecode(arg) for arg in init_exec.argv]
         env = []
-        for key_val in last_op.env:
-            if not key_val.startswith(b"LD_PRELOAD="):
-                if b"$" in key_val:
-                    # TODO: figure out how to escape money
-                    console.log(
-                        f"Skipping {key_val.decode(errors='surrogate')} because $ confuses Buildah.",
-                    )
-                    continue
-                env.append("--env")
-                env.append(key_val.decode(errors="surrogate"))
-        # shell = pathlib.Path(os.environ["SHELL"]).resolve()
-        path = probe_log.process_tree_context.working_directory.decode()
-        cmd = [
-            "buildah",
-            "config",
-            "--workingdir",
-            path,
-            "--cmd",
-            shlex.join(args),
-            *env,
-            container_id,
-        ]
-        if verbose:
-            console.print(shlex.join(cmd))
-        subprocess.run(
-            cmd,
-            check=True,
-            capture_output=not verbose,
-            text=True,
+        for key_val in init_exec.env:
+            if key_val.startswith(b"LD_PRELOAD="):
+                continue
+            if b"$" in key_val:
+                # TODO: figure out how to escape money
+                console.log(
+                    f"Skipping {key_val.decode(errors='surrogate')} because $ confuses Buildah.",
+                )
+                continue
+            env.append("--env")
+            env.append(key_val.decode(errors="surrogate"))
+        working_directory = os.fsdecode(probe_log.process_tree_context.working_directory)
+        _run(
+            [
+                buildah,
+                "config",
+                "--workingdir",
+                working_directory,
+                # Passing a JSON array uses exec form, so the image does not
+                # need a shell just to split the command into arguments.
+                "--cmd",
+                json.dumps(args),
+                *env,
+                container_id,
+            ],
+            console=console,
+            verbose=verbose,
         )
 
         # Commit (exports OCI image; podman can read it from here)
-        cmd = ["buildah", "commit", container_id, image_name]
-        if verbose:
-            pass
-        subprocess.run(
-            cmd,
-            check=True,
-            capture_output=not verbose,
-            text=True,
+        _run(
+            [buildah, "commit", "--rm", container_id, image_name],
+            console=console,
+            verbose=verbose,
         )
 
         # Export to docker, if requested
         if push_docker:
-            cmd = ["buildah", "push", image_name, f"docker-daemon:{image_name}"]
-            if verbose:
-                console.log(shlex.join(cmd))
-            subprocess.run(
-                cmd,
-                check=True,
-                capture_output=not verbose,
-                text=True,
+            _run(
+                [buildah, "push", image_name, f"docker-daemon:{image_name}"],
+                console=console,
+                verbose=verbose,
             )
+
+
+def _run(
+    cmd: list[str],
+    *,
+    console: rich.console.Console,
+    verbose: bool,
+) -> None:
+    if verbose:
+        console.print(shlex.join(cmd))
+    subprocess.run(
+        cmd,
+        check=True,
+        capture_output=not verbose,
+        text=True,
+    )
+
+
+def get_root_init_exec(
+    probe_log: ProbeLog,
+    root_pid: Pid,
+    console: rich.console.Console,
+) -> InitExecEpoch:
+    thread_ops = (
+        probe_log.processes[root_pid].execs[initial_exec_no].threads[root_pid.main_thread()].ops
+    )
+    if not thread_ops or not isinstance(thread_ops[0].data, InitExecEpoch):
+        console.print("First op is not InitExecEpoch. Are you sure this probe_log is valid?")
+        raise typer.Exit(code=1)
+    return thread_ops[0].data
 
 
 def get_files(
     probe_log: ProbeLog,
     console: rich.console.Console,
 ) -> typing.Iterator[tuple[Op, pathlib.Path, PathArg | None]]:
-    raise NotImplementedError
-    for process in probe_log.processes.values():
-        for exec_epoch in process.execs.values():
-            root_pid = get_root_pid(probe_log)
-            if root_pid is None:
-                console.print("Could not find root process; Are you sure this probe_log is valid?")
-                raise typer.Exit(code=1)
-            first_op = (
-                probe_log.processes[root_pid]
-                .execs[initial_exec_no]
-                .threads[root_pid.main_thread()]
-                .ops[0]
-                .data
-            )
-            if not isinstance(first_op, InitExecEpoch):
-                console.print(
-                    "First op is not InitExecEpoch. Are you sure this probe_log is valid?",
-                )
-                raise typer.Exit(code=1)
-            fds: dict[OpenNumber, pathlib.Path] = {
-                AT_FDCWD: probe_log.process_tree_context.working_directory,
-            }
-            for thread in exec_epoch.threads.values():
-                for _op_no, op in enumerate(thread.ops):
-                    if isinstance(op.data, Open):
-                        path2 = op.data.path
-                        assert path2 is not None
-                        if op.ferrno == 0:
-                            resolved_path = resolve_path(fds, path2)
-                            fds[op.data.open_number] = resolved_path
-                            yield op, resolved_path, path2
-                    elif isinstance(op.data, Exec):
-                        path2 = op.data.path
-                        assert path2 is not None
-                        if op.ferrno == 0:
-                            resolved_path = resolve_path(fds, path2)
-                            yield op, resolved_path, path2
-                    elif isinstance(op.data, Close):
-                        if op.data.fd in fds:
-                            del fds[op.data.open_number]
+    root_pid = get_root_pid(probe_log)
+    if root_pid is None:
+        console.print("Could not find root process; Are you sure this probe_log is valid?")
+        raise typer.Exit(code=1)
+    get_root_init_exec(probe_log, root_pid, console)
+
+    cwd = pathlib.Path(os.fsdecode(probe_log.process_tree_context.working_directory))
+    for _pid, process in sorted(probe_log.processes.items()):
+        for _exec_epoch_no, exec_epoch in sorted(process.execs.items()):
+            for _tid, thread in sorted(exec_epoch.threads.items()):
+                for op in thread.ops:
+                    data = op.data
+                    if isinstance(data, InitExecEpoch):
+                        for path in _init_exec_paths(data, cwd):
+                            yield op, path, data.exe
+                    elif isinstance(data, Open):
+                        if op.ferrno != 0:
+                            continue
+                        # PROBE_RECORD_REALPATHS gives us the resolved path
+                        # directly, so we do not need to track directory fds.
+                        resolved_path = (
+                            pathlib.Path(os.fsdecode(data.real_path))
+                            if data.real_path is not None
+                            else _path_from_path_arg(data.path, cwd)
+                        )
+                        yield op, resolved_path, data.path
+                    elif isinstance(data, Exec) and op.ferrno == 0:
+                        yield op, _path_from_path_arg(data.path, cwd), data.path
+
+
+def _init_exec_paths(
+    init_exec: InitExecEpoch,
+    cwd: pathlib.Path,
+) -> list[pathlib.Path]:
+    paths = list[pathlib.Path]()
+
+    # Some versions of libprobe do not record ``exe`` as a usable path. The
+    # command in ``argv`` is the path that the user actually invoked, so it is
+    # a useful fallback (and it also resolves commands found on $PATH).
+    argv0_path = _resolve_argv0(init_exec.argv, init_exec.env, cwd)
+    if argv0_path is not None and argv0_path.exists():
+        paths.append(argv0_path)
+
+    exe_path = _path_from_path_arg(init_exec.exe, cwd)
+    if exe_path.exists() and exe_path not in paths:
+        paths.append(exe_path)
+
+    if not paths:
+        # Let copy_file_closure produce a useful error if the file really is
+        # missing.
+        if exe_path is not None:
+            paths.append(exe_path)
+        elif argv0_path is not None:
+            paths.append(argv0_path)
+
+    return paths
+
+
+def _resolve_argv0(
+    argv: typing.Sequence[bytes],
+    env: typing.Sequence[bytes],
+    cwd: pathlib.Path,
+) -> pathlib.Path | None:
+    if not argv:
+        return None
+    argv0 = os.fsdecode(argv[0])
+    if argv0.startswith("/"):
+        return pathlib.Path(os.path.normpath(argv0))
+    if "/" in argv0:
+        return pathlib.Path(os.path.normpath(cwd / argv0))
+
+    path_value = next(
+        (os.fsdecode(item[5:]) for item in env if item.startswith(b"PATH=")),
+        "",
+    )
+    if not path_value:
+        path_value = os.environ.get("PATH", "")
+    for directory in path_value.split(os.pathsep):
+        candidate = pathlib.Path(directory or cwd) / argv0
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def copy_file_closure(
@@ -200,9 +242,9 @@ def copy_file_closure(
     verbose: bool,
 ) -> None:
     """
-    Extract files used by the application recoreded in probe_log to destination.
+    Extract files used by the application recorded in probe_log to destination.
 
-    If the required file are recorded in probe_log, we will use that.
+    If the required files are recorded in probe_log, we will use those.
     However, probe_log only captures files that get mutated _during the $cmd_.
     We assume the rest of the files will not change between the time of `probe record $cmd` and `probe oci-image`.
     (so probably run those back-to-back).
@@ -211,83 +253,166 @@ def copy_file_closure(
 
     `copy` refers to whether we should copy files from disk or symlink them.
     """
-    raise NotImplementedError
-    to_copy = dict[pathlib.Path, PathArg | None]()
-    to_copy_exes = dict[pathlib.Path, PathArg | None]()
-    for op, resolved_path, path in get_files(probe_log, console=console):
-        match op:
-            case Open():
-                to_copy_exes[resolved_path] = path
-            case Exec():
-                to_copy_exes[resolved_path] = path
+    to_copy: dict[pathlib.Path, list[InodeVersion | None]] = {}
+    to_copy_exes: set[pathlib.Path] = set()
 
-    shell = pathlib.Path(os.environ["SHELL"])
-    to_copy_exes[shell] = None
+    def add(path: pathlib.Path, inode_version: InodeVersion | None) -> None:
+        versions = to_copy.setdefault(path, [])
+        if inode_version not in versions:
+            versions.append(inode_version)
+        # A symlink is not useful unless its target is in the image too. This
+        # matters for shared libraries, whose SONAMEs are usually symlinks, as
+        # well as for the dynamic loader.
+        try:
+            if path.is_symlink():
+                target = path.readlink()
+                target_path = pathlib.Path(
+                    os.path.normpath(target if target.is_absolute() else path.parent / target),
+                )
+                if target_path not in to_copy and (
+                    target_path.exists() or target_path.is_symlink()
+                ):
+                    add(target_path, None)
+        except OSError:
+            pass
 
-    # For executables, we also have to use LDD to get the rqeuried dyn libs
-    # There is a task in tasks.md for pushing this into libprobe the same way we do for searching for executables on $PATH.
-    for resolved_path, maybe_path in to_copy_exes.items():
-        to_copy[resolved_path] = maybe_path
+    for op, resolved_path, _path in get_files(probe_log, console=console):
+        data = op.data
+        inode_version = (
+            InodeVersion.from_ops_inode(data.inode) if isinstance(data, (Open, Exec)) else None
+        )
+        add(resolved_path, inode_version)
+        if isinstance(data, (Exec, InitExecEpoch)) or (
+            isinstance(data, Open) and stat.S_ISREG(data.inode.mode) and data.inode.mode & 0o111
+        ):
+            to_copy_exes.add(resolved_path)
+
+    shell = os.environ.get("SHELL")
+    if shell and pathlib.Path(shell).exists():
+        add(pathlib.Path(shell), None)
+        to_copy_exes.add(pathlib.Path(shell))
+
+    # Make sure the working directory exists in the image even if no file under
+    # it was ever opened.
+    cwd = pathlib.Path(os.fsdecode(probe_log.process_tree_context.working_directory))
+    if cwd.is_absolute():
+        add(cwd, None)
+
+    # For executables, we also have to use LDD to get the required dyn libs.
+    # There is a task in tasks.md for pushing this into libprobe the same way we
+    # do for searching for executables on $PATH.
+    for executable in sorted(to_copy_exes):
         dependent_dlibs = set[str]()
-        _get_dlibs(resolved_path, dependent_dlibs)
-        for dependent_dlib in dependent_dlibs:
-            to_copy[pathlib.Path(dependent_dlib)] = None
-    inodes = probe_log.copied_files
-    if inodes is None:
+        _get_dlibs(executable, dependent_dlibs)
+        for dependent_dlib in sorted(dependent_dlibs):
+            add(pathlib.Path(dependent_dlib), None)
+
+    copied_files = probe_log.copied_files
+    if copied_files is None:
         msg = "PROBE log appears to not contain inodes"
         raise ValueError(msg)
-    for resolved_path, maybe_path in to_copy.items():
-        destination_path = destination / resolved_path.relative_to("/")
-        destination_path.parent.mkdir(exist_ok=True, parents=True)
-        if maybe_path is not None:
-            # ino_ver = InodeVersion.from_probe_path(maybe_path)
-            pass
-        else:
-            ino_ver = None
-        if ino_ver is not None and (inode_content := inodes.get(ino_ver)) is not None:
-            # These inodes are "owned" by us, since we extracted them from the tar archive.
-            # When the tar archive gets deleted, these inodes will remain.
-            destination_path.hardlink_to(inode_content)
-            if verbose:
-                console.print(f"Hardlinking {resolved_path} from probe_log")
-        elif any(
-            resolved_path.is_relative_to(forbidden_path) for forbidden_path in forbidden_paths
-        ):
+    copied_by_inode = dict[InodeKey, list[tuple[InodeVersion, pathlib.Path]]]()
+    for inode_version, contents in copied_files.items():
+        copied_by_inode.setdefault(_inode_key(inode_version), []).append(
+            (inode_version, contents),
+        )
+
+    for resolved_path, inode_versions in to_copy.items():
+        if any(resolved_path.is_relative_to(forbidden_path) for forbidden_path in forbidden_paths):
             if verbose:
                 console.print(f"Skipping {resolved_path}")
-        elif resolved_path.exists():
-            if ino_ver is not None and InodeVersion.from_local_path(resolved_path) != ino_ver:
+            continue
+        destination_path = destination / resolved_path.relative_to("/")
+        destination_path.parent.mkdir(exist_ok=True, parents=True)
+
+        copied_contents = None
+        for inode_version in inode_versions:
+            if (
+                inode_version is not None
+                and (copied_contents := _find_copied_contents(copied_by_inode, inode_version))
+                is not None
+            ):
+                break
+
+        if copied_contents is not None:
+            if verbose:
+                console.print(f"Copying {resolved_path} from probe_log")
+            _copy_file(copied_contents, destination_path, copy=copy, symlink=False)
+        elif resolved_path.is_dir():
+            destination_path.mkdir(exist_ok=True, parents=True)
+        elif resolved_path.exists() or resolved_path.is_symlink():
+            if any(
+                inode_version is not None
+                and InodeVersion.from_local_path(resolved_path) != inode_version
+                for inode_version in inode_versions
+            ):
                 warnings.warn(
                     ptypes.UnusualProbeLog(
                         f"{resolved_path} changed in between the time of `probe record` and now.",
                     ),
                     stacklevel=2,
                 )
-            if resolved_path.is_dir():
-                destination_path.mkdir(exist_ok=True, parents=True)
-            elif copy:
-                if verbose:
-                    console.print(f"Copying {resolved_path} from disk")
-                shutil.copy2(resolved_path, destination_path)
-            else:  # not directory and hardlink
-                if verbose:
-                    console.print(f"Hardlinking {resolved_path} from disk")
-                destination_path.hardlink_to(resolved_path)
+            if verbose:
+                verb = "Copying" if copy else "Hardlinking"
+                console.print(f"{verb} {resolved_path} from disk")
+            _copy_file(resolved_path, destination_path, copy=copy, symlink=True)
         else:
             msg = f"{resolved_path} disappeared since `probe record`"
             raise RuntimeError(msg)
 
 
-def resolve_path(
-    fds: typing.Mapping[OpenNumber, pathlib.Path],
-    path: PathArg,
-) -> pathlib.Path:
-    if path.directory in fds:
-        if path.name:
-            return fds[path.directory] / path.name.decode()
-        return fds[path.directory]
-    msg = f"dirfd {path.directory} not found in fd table"
-    raise KeyError(msg)
+def _copy_file(
+    source: pathlib.Path,
+    destination: pathlib.Path,
+    *,
+    copy: bool,
+    symlink: bool,
+) -> None:
+    if destination.exists() or destination.is_symlink():
+        if destination.is_dir():
+            shutil.rmtree(destination)
+        else:
+            destination.unlink()
+    if copy:
+        shutil.copy2(source, destination, follow_symlinks=not symlink)
+    else:
+        destination.hardlink_to(source)
+
+
+def _inode_key(inode_version: InodeVersion) -> InodeKey:
+    return (
+        inode_version.inode.device.major_id,
+        inode_version.inode.device.minor_id,
+        inode_version.inode.number,
+    )
+
+
+def _find_copied_contents(
+    copied_by_inode: typing.Mapping[InodeKey, list[tuple[InodeVersion, pathlib.Path]]],
+    inode_version: InodeVersion,
+) -> pathlib.Path | None:
+    candidates = copied_by_inode.get(_inode_key(inode_version))
+    if not candidates:
+        return None
+    for candidate_version, contents in candidates:
+        if (
+            candidate_version.mtime == inode_version.mtime
+            and candidate_version.size == inode_version.size
+        ):
+            return contents
+    # Files are normally copied at most once per inode, and the metadata in an
+    # op may describe the file after it was modified. Fall back to the copy we
+    # have for this inode.
+    return candidates[0][1]
+
+
+def _path_from_path_arg(path: PathArg, cwd: pathlib.Path) -> pathlib.Path:
+    if not path.name:
+        return cwd
+    name = os.fsdecode(path.name)
+    if name.startswith("/"):
+        return pathlib.Path(os.path.normpath(name))
+    return pathlib.Path(os.path.normpath(cwd / name))
 
 
 def get_root_pid(probe_log: ProbeLog) -> Pid | None:
@@ -302,25 +427,28 @@ def get_root_pid(probe_log: ProbeLog) -> Pid | None:
     return None
 
 
-ldd_regex = re.compile(r"\s+(?P<path>/[a-zA-Z0-9./-]+)\s+")
+ldd_regex = re.compile(r"(?P<path>/\S+)")
 ldd = shutil.which("ldd")
 
 
 def _get_dlibs(exe_or_dlib: pathlib.Path, found: set[str]) -> None:
-    if not ldd:
-        msg = "ldd not found"
-        raise ValueError(msg)
+    if not ldd or not exe_or_dlib.exists():
+        return
     proc = subprocess.run(
         [ldd, str(exe_or_dlib)],
         text=True,
         capture_output=True,
-        check=True,
+        check=False,
     )
+    if proc.returncode != 0:
+        # Static executables, shell scripts, and non-ELF files do not have
+        # dynamic library dependencies.
+        return
     for match in ldd_regex.finditer(proc.stdout):
         path = match.group("path")
         if path is not None and path not in found:
             found.add(path)
-            _get_dlibs(exe_or_dlib, found)
+            _get_dlibs(pathlib.Path(path), found)
 
 
 forbidden_paths = [

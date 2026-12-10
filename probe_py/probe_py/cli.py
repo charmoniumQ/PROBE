@@ -1,4 +1,5 @@
 import collections
+import contextlib
 import dataclasses
 import enum
 import json
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import typing
 import warnings
 from typing import Annotated
 
@@ -21,6 +23,7 @@ import rich.pretty
 import sqlalchemy.orm
 import tqdm
 import typer
+import yaml
 
 from . import dataflow_graph as dataflow_graph_module
 from . import (
@@ -128,6 +131,11 @@ class OpType(enum.StrEnum):
     MINIMAL = enum.auto()
     FILE = enum.auto()
     SUCCESSFUL = enum.auto()
+
+
+class FileInfoFormat(enum.StrEnum):
+    TEXT = enum.auto()
+    YAML = enum.auto()
 
 
 @export_app.command()
@@ -484,6 +492,39 @@ def debug_text(
                             )
 
 
+def _omit_none(obj: typing.Any) -> typing.Any:
+    if isinstance(obj, dict):
+        return {key: _omit_none(value) for key, value in sorted(obj.items()) if value is not None}
+    if isinstance(obj, list):
+        return [_omit_none(value) for value in obj]
+    return obj
+
+
+@export_app.command()
+def file_info(
+    probe_log: Annotated[
+        pathlib.Path,
+        probe_log_help,
+    ] = pathlib.Path("probe_log"),
+    output_format: Annotated[
+        FileInfoFormat,
+        typer.Option("--format", help="Output format."),
+    ] = FileInfoFormat.TEXT,
+) -> None:
+    """Pretty-print the file information stored in probe_log, if present."""
+    with contextlib.redirect_stdout(sys.stderr):
+        probe_log_obj = parser.parse_probe_log(probe_log)
+    all_file_infos = probe_log_obj.all_file_infos
+    if not any(msgspec.structs.asdict(all_file_infos).values()):
+        return
+    data = _omit_none(util.decode_nested_object(all_file_infos))
+    match output_format:
+        case FileInfoFormat.TEXT:
+            rich.pretty.pprint(data, console=rich.console.Console())
+        case FileInfoFormat.YAML:
+            yaml.safe_dump(data, sys.stdout, sort_keys=True)
+
+
 @app.command()
 def op_counts(
     probe_log: Annotated[
@@ -536,7 +577,7 @@ def docker_image(
         console.print(f"Invalid image name {image_name}", style="red")
         raise typer.Exit(code=1)
     with parser.parse_probe_log_ctx(probe_log) as probe_log_obj:
-        if not probe_log_obj.process_tree_context.copy_files:
+        if probe_log_obj.process_tree_context.copy_files == ops.CopyFiles.NONE:
             console.print("No files stored in probe log", style="red")
             raise typer.Exit(code=1)
         file_closure.build_oci_image(
@@ -572,7 +613,7 @@ def oci_image(
 
     """
     with parser.parse_probe_log_ctx(probe_log) as probe_log_obj:
-        if not probe_log_obj.process_tree_context.copy_files:
+        if probe_log_obj.process_tree_context.copy_files == ops.CopyFiles.NONE:
             console.print("No files stored in probe log", style="red")
             raise typer.Exit(code=1)
         file_closure.build_oci_image(
