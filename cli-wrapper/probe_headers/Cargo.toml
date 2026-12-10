@@ -38,6 +38,8 @@ which = "8.0.4"
 mailparse = "0.16.1"
 pure-magic = "0.5.2"
 magic-db = {version = "0.7.2", features = ["global"] }
+nixstore = "0.2.1"
+nix-derivation = "0.6.1"
 
 [build-dependencies]
 eyre = "0.6.12"
