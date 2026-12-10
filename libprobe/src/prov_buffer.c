@@ -40,14 +40,6 @@ void prov_log_save() {
     }
 }
 
-enum AccessType {
-    READ_ACCESS,
-    TRUNCATE_WRITE_ACCESS,
-    WRITE_ACCESS,
-    READ_WRITE_ACCESS,
-    UNKNOWN_ACCESS,
-};
-
 static inline void path_to_id_string(const struct Inode inode, BORROWED char* string) {
     CHECK_SNPRINTF(
         string, PATH_MAX, "/inodes/%04x-%04x-%016lx-%016llx-%08x-%016lx", inode.device_major,
@@ -150,7 +142,7 @@ static int copy_to_store(int fd, struct Inode inode) {
 static struct InodeTable read_inodes;
 static struct InodeTable copied_or_overwritten_inodes;
 
-static void maybe_copy_to_store(enum AccessType access, int fd, struct Inode inode) {
+void maybe_copy_to_store(enum AccessType access, int fd, struct Inode inode) {
     enum CopyFiles mode = get_copy_files_mode();
     if ((mode == CopyFiles_Lazily || mode == CopyFiles_Eagerly)) {
         ASSERTF(inode.number <= (1L << 32),
@@ -349,6 +341,7 @@ int open_wrapper(int dirfd, const char* filename, int flags, mode_t mode) {
         //DEBUG("on %d,%d; inode %lu; dev=%d,%d, is_rand=%d", open_number.fd, open_number.number,
         //      inode.number, inode.device_major, inode.device_minor, is_rand);
         ASSERTF(open_number.number > 0, "");
+        struct ArenaDir* data_arena = get_data_arena_unsafe();
         prov_log_record((struct Op){
             .data =
                 {
@@ -358,11 +351,10 @@ int open_wrapper(int dirfd, const char* filename, int flags, mode_t mode) {
                             .path =
                                 {
                                     .directory = get_open_number(dirfd),
-                                    .name = arena_strndup(get_data_arena(), filename, PATH_MAX),
+                                    .name = arena_strndup(data_arena, filename, PATH_MAX),
                                 },
 #ifdef PROBE_RECORD_REALPATHS
-                            .real_path =
-                                arena_strndup(get_data_arena(), get_real_path(fd), PATH_MAX),
+                            .real_path = arena_strndup(data_arena, get_real_path(fd), PATH_MAX),
 #endif
                             .open_number = open_number,
                             .inode = inode,
@@ -451,6 +443,7 @@ FILE* fopen_wrapper(const char* filename, const char* opentype) {
         //      open_number.number, file, inode.number, inode.device_major, inode.device_minor,
         //      is_rand);
         ASSERTF(open_number.number > 0, "");
+        struct ArenaDir* data_arena = get_data_arena_unsafe();
         prov_log_record((struct Op){
             .data =
                 {
@@ -460,11 +453,11 @@ FILE* fopen_wrapper(const char* filename, const char* opentype) {
                             .path =
                                 {
                                     .directory = get_open_number(AT_FDCWD),
-                                    .name = arena_strndup(get_data_arena(), filename, PATH_MAX),
+                                    .name = arena_strndup(data_arena, filename, PATH_MAX),
                                 },
 #ifdef PROBE_RECORD_REALPATHS
-                            .real_path = arena_strndup(get_data_arena(),
-                                                       get_real_path(fileno(file)), PATH_MAX),
+                            .real_path =
+                                arena_strndup(data_arena, get_real_path(fileno(file)), PATH_MAX),
 #endif
                             .open_number = open_number,
                             .inode = inode,
@@ -506,7 +499,11 @@ void prov_log_record(struct Op op) {
     /* TODO: we currently log ops by constructing them on the stack and copying them into the arena.
      * Ideally, we would construct them in the arena (no copy necessary).
      * */
-    struct Op* dest = arena_calloc(get_op_arena(), 1, sizeof(struct Op));
+    struct ArenaDir* arena = get_op_arena();
+    if (!arena) {
+        ERROR("Op Arena is null");
+    }
+    struct Op* dest = arena_calloc(arena, 1, sizeof(struct Op));
     probe_libc_memcpy(dest, &op, sizeof(struct Op));
 
     /* TODO: Special handling of ops that affect process state */
