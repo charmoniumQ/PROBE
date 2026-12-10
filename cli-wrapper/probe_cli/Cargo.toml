@@ -11,23 +11,20 @@ name = "probe"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5.7", features = ["cargo"] }
-color-eyre = "0.6.3"
-env_logger = "0.11.3"
-flate2 = "1.0.30"
-libc = "0.2.155"
-log = "0.4.21"
+my-workspace-hack = { version = "0.1", path = "../my-workspace-hack" }
+clap = { version = "4.6.10", features = ["cargo"] }
+color-eyre = "0.6.5"
+env_logger = "0.11.13"
+flate2 = "1.1.11"
+libc = "0.2.191"
+log = "0.4.35"
 probe_headers = { path = "../probe_headers" }
 memory_parsing = { path = "../memory_parsing" }
-tar = "0.4.41"
-tempfile = "3.19.1"
-my-workspace-hack = { version = "0.1", path = "../my-workspace-hack" }
+tar = "0.4.46"
+tempfile = "3.27.0"
 rmp-serde = "1.3.1"
-serde = "1.0.228"
-nix = { version = "0.31.3", features = ["personality"] }
-file-format = "0.28"
-which = "8.0.4"
-regex = "1.12.4"
+serde = "1.0.230"
+nix = { version = "0.32.0", features = ["personality"] }
 
 [lints]
 workspace = true
