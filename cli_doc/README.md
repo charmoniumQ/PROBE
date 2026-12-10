@@ -130,6 +130,15 @@ Write the data from probe_log in a human-readable manner.
 | `[OUTPUT]` | [default: debug-text.txt] |
 | `--strip-env / --no-strip-env` | [default: strip-env] |
 
+## probe py export file-info
+
+Pretty-print the file information stored in probe_log, if present.
+
+| Option | Description |
+|--------|-------------|
+| `--probe-log, -f PATH` | output file written by `probe record -o $file`. [default: probe_log] |
+| `--format [text\|yaml]` | Output format. [default: text] |
+
 ## probe py export docker-image
 
 Generate a docker image from a probe_log with --copy-files.

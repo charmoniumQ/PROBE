@@ -63,7 +63,7 @@ pub struct PythonPkg {
 #[derive(Debug, Clone, schemars::JsonSchema, serde::Serialize)]
 pub struct AllFileInfo {
     pub file_infos: HashMap<PathBuf, FileInfo>,
-    pub venvs: HashMap<(PathBuf, PathBuf), Venv>,
+    pub venvs: HashMap<PathBuf, Venv>,
     pub git_repos: HashMap<PathBuf, GitRepo>,
     pub deb_pkgs: HashMap<String, DebPkg>,
     pub rpm_pkgs: HashMap<String, RpmPkg>,
@@ -336,7 +336,6 @@ numpy-2.4.6.dist-info/entry_points.txt,sha256=7Cb63gyL2sIRpsHdADpl6xaIW5JTlUI-k_
 pub fn venv_from_paths<P: AsRef<Path>>(venv_root: P, site_packages: P) -> Result<Venv> {
     let mut packages: Vec<PythonPkg> = vec![];
     let dir_names = list_site_packages_dir(&site_packages)?;
-    eprintln!("N venv dirs: {}", dir_names.len());
     for dir_name in dir_names {
         let files = if dir_name.extension() == Some(std::ffi::OsStr::new("dist-info")) {
             Some((dir_name.join("METADATA"), dir_name.join("RECORD")))
@@ -382,7 +381,7 @@ pub fn venv_from_paths<P: AsRef<Path>>(venv_root: P, site_packages: P) -> Result
                     .chain(get_many(&headers, "Maintainer-Email").iter())
                     .map(|s| NameEmail::from(s.as_str()))
                     .collect::<Vec<_>>(),
-                license: get_one(&headers, "License-Expression")?.to_string(),
+                license: get_one(&headers, "License-Expression").unwrap_or("none").to_string(),
                 urls,
                 files,
             });
@@ -487,7 +486,7 @@ pub fn from_files(files: &HashSet<PathBuf>) -> AllFileInfo {
         .into_iter()
         .map(|(venv_root, site_packages)| {
             (
-                (venv_root.clone(), site_packages.clone()),
+                venv_root.clone(),
                 venv_from_paths(&venv_root, &site_packages).unwrap(),
             )
         })
