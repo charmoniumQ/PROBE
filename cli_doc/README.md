@@ -139,6 +139,24 @@ Pretty-print the file information stored in probe_log, if present.
 | `--probe-log, -f PATH` | output file written by `probe record -o $file`. [default: probe_log] |
 | `--format [text\|yaml]` | Output format. [default: text] |
 
+## probe py export requirements.txt
+
+Infer Python requirements from the file information in probe_log.
+
+| Option | Description |
+|--------|-------------|
+| `--output, -o PATH` | [default: requirements.txt] |
+| `--probe-log, -f PATH` | output file written by `probe record -o $file`. [default: probe_log] |
+
+## probe py export file-list
+
+Export a newline-delimited list of Python source files.
+
+| Option | Description |
+|--------|-------------|
+| `--type [internal-python\|all-python]` | Which Python source files to list. [default: internal-python] |
+| `--probe-log, -f PATH` | output file written by `probe record -o $file`. [default: probe_log] |
+
 ## probe py export docker-image
 
 Generate a docker image from a probe_log with --copy-files.

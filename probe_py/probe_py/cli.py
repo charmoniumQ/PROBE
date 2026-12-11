@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import pdb  # noqa: T100
+import re
 import shutil
 import subprocess
 import sys
@@ -136,6 +137,11 @@ class OpType(enum.StrEnum):
 class FileInfoFormat(enum.StrEnum):
     TEXT = enum.auto()
     YAML = enum.auto()
+
+
+class FileListType(enum.StrEnum):
+    INTERNAL_PYTHON = "internal-python"
+    ALL_PYTHON = "all-python"
 
 
 @export_app.command()
@@ -523,6 +529,134 @@ def file_info(
             rich.pretty.pprint(data, console=rich.console.Console())
         case FileInfoFormat.YAML:
             yaml.safe_dump(data, sys.stdout, sort_keys=True)
+
+
+@export_app.command("requirements.txt")
+def requirements_txt(
+    output: Annotated[
+        pathlib.Path,
+        typer.Option("--output", "-o"),
+    ] = pathlib.Path("requirements.txt"),
+    probe_log: Annotated[
+        pathlib.Path,
+        probe_log_help,
+    ] = pathlib.Path("probe_log"),
+) -> None:
+    """Infer Python requirements from the file information in probe_log."""
+    with contextlib.redirect_stdout(sys.stderr):
+        probe_log_obj = parser.parse_probe_log(probe_log)
+    all_file_infos = probe_log_obj.all_file_infos
+    venv_roots = {
+        file_info.venv_path[0]
+        for file_info in all_file_infos.file_infos.values()
+        if file_info.venv_path is not None
+    }
+    venvs = [
+        all_file_infos.venvs[venv_root]
+        for venv_root in sorted(venv_roots)
+        if venv_root in all_file_infos.venvs
+    ]
+    if not venv_roots:
+        venvs = [all_file_infos.venvs[venv_root] for venv_root in sorted(all_file_infos.venvs)]
+    requirements = sorted(
+        {
+            f"{package.name}=={package.version}" if package.version else package.name
+            for venv in venvs
+            for package in venv.packages
+        },
+        key=str.casefold,
+    )
+    text = "".join(f"{requirement}\n" for requirement in requirements)
+    output.write_text(text)
+    sys.stdout.write(text)
+
+
+_python_exe_re = re.compile(r"python(?:\d+(?:\.\d+)*)?")
+_python_lib_dir_re = re.compile(r"python\d+(?:\.\d+)*")
+
+
+def _is_python_source(path: pathlib.Path, mime_type: str) -> bool:
+    if path.suffix == ".py":
+        return True
+    mime_type = mime_type.lower()
+    return mime_type in {"text/x-python", "text/x-script.python"} or (
+        mime_type.startswith("text/") and "python" in mime_type
+    )
+
+
+def _python_script_paths(
+    probe_log_obj: ptypes.ProbeLog,
+    cwd: pathlib.Path,
+) -> typing.Iterator[pathlib.Path]:
+    for _quad, op in probe_log_obj.ops():
+        if isinstance(op.data, (ops.Exec, ops.InitExecEpoch)):
+            argv = op.data.argv
+        elif isinstance(op.data, ops.Spawn):
+            argv = op.data.exec.argv
+        else:
+            continue
+        if len(argv) < 2:
+            continue
+        executable = pathlib.Path(os.fsdecode(argv[0])).name
+        if not _python_exe_re.fullmatch(executable):
+            continue
+        script = os.fsdecode(argv[1])
+        if not script or script.startswith("-"):
+            continue
+        script_path = pathlib.Path(script)
+        if not script_path.is_absolute():
+            script_path = pathlib.Path(os.path.normpath(cwd / script_path))
+        yield script_path
+
+
+def _is_installed_dependency(path: pathlib.Path, all_file_infos: ops.AllFileInfo) -> bool:
+    file_info = all_file_infos.file_infos.get(str(path))
+    if file_info is not None and file_info.venv_path is not None:
+        return True
+    parts = path.parts
+    if "site-packages" in parts or "dist-packages" in parts:
+        return True
+    if "lib" in parts and any(_python_lib_dir_re.fullmatch(part) for part in parts):
+        return True
+    for venv in all_file_infos.venvs.values():
+        if venv.site_packages and path.is_relative_to(venv.site_packages):
+            return True
+        for package in venv.packages:
+            if any(path == pathlib.Path(owned_file) for owned_file in package.files):
+                return True
+    return False
+
+
+@export_app.command()
+def file_list(
+    list_type: Annotated[
+        FileListType,
+        typer.Option("--type", help="Which Python source files to list."),
+    ] = FileListType.INTERNAL_PYTHON,
+    probe_log: Annotated[
+        pathlib.Path,
+        probe_log_help,
+    ] = pathlib.Path("probe_log"),
+) -> None:
+    """Export a newline-delimited list of Python source files."""
+    with contextlib.redirect_stdout(sys.stderr):
+        probe_log_obj = parser.parse_probe_log(probe_log)
+    cwd = pathlib.Path(os.fsdecode(probe_log_obj.process_tree_context.working_directory))
+    file_infos = probe_log_obj.all_file_infos.file_infos
+    python_paths = {
+        pathlib.Path(path)
+        for path, info in file_infos.items()
+        if _is_python_source(pathlib.Path(path), info.mime_type)
+    }
+    python_paths.update(_python_script_paths(probe_log_obj, cwd))
+    if list_type == FileListType.INTERNAL_PYTHON:
+        python_paths = {
+            path
+            for path in python_paths
+            if not _is_installed_dependency(path, probe_log_obj.all_file_infos)
+        }
+    for path in sorted(python_paths):
+        print(path)
 
 
 @app.command()

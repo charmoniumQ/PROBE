@@ -273,17 +273,20 @@ where
         syn::Expr::Lit(lit_expr) => match &lit_expr.lit {
             syn::Lit::Int(int) => int.base10_parse::<Int>().map_err(|err| {
                 let type_name = std::any::type_name::<Int>();
-                eyre::eyre!("Could not parse {expr:?} as {type_name}: {err:?}")
+                eyre::eyre!(
+                    "Could not parse {} as {type_name}: {err:?}",
+                    quote::quote!(#expr)
+                )
             }),
-            _ => Err(eyre::eyre!("{expr:?} is not an integer")),
+            _ => Err(eyre::eyre!("{} is not an integer", quote::quote!(#expr))),
         },
-        _ => Err(eyre::eyre!("{expr:?} is not a literal")),
+        _ => Err(eyre::eyre!("{} is not a literal", quote::quote!(#expr))),
     }
 }
 
 fn is_repr(attributes: &[syn::Attribute], repr_arg: &str) -> bool {
     attributes.iter().any(|attribute| {
-        attribute.style == syn::AttrStyle::Outer
+        matches!(attribute.style, syn::AttrStyle::Outer)
             && match &attribute.meta {
                 syn::Meta::List(list) => list.path.segments.iter().any(|segment| {
                     segment.ident == "repr"
@@ -319,7 +322,8 @@ fn test_derive_named_struct() -> syn::Result<()> {
     .and_then(|stream| {
         syn::parse2::<syn::File>(stream).map(|file| {
             assert_eq!(file.items.len(), 3);
-            assert!(is_impl(&file.items[0]), "{:?}", file.items[0]);
+            let item = &file.items[0];
+            assert!(is_impl(item), "{}", quote::quote!(#item));
         })
     })?;
     assert!(derive_(quote::quote! {
@@ -339,7 +343,8 @@ fn test_derive_tuple_struct() -> syn::Result<()> {
     .and_then(|stream| {
         syn::parse2::<syn::File>(stream).map(|file| {
             assert_eq!(file.items.len(), 3);
-            assert!(is_impl(&file.items[0]), "{:?}", file.items[0]);
+            let item = &file.items[0];
+            assert!(is_impl(item), "{}", quote::quote!(#item));
         })
     })
 }

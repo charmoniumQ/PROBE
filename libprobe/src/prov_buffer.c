@@ -40,14 +40,6 @@ void prov_log_save() {
     }
 }
 
-enum AccessType {
-    READ_ACCESS,
-    TRUNCATE_WRITE_ACCESS,
-    WRITE_ACCESS,
-    READ_WRITE_ACCESS,
-    UNKNOWN_ACCESS,
-};
-
 static inline void path_to_id_string(const struct Inode inode, BORROWED char* string) {
     CHECK_SNPRINTF(
         string, PATH_MAX, "/inodes/%04x-%04x-%016lx-%016llx-%08x-%016lx", inode.device_major,
