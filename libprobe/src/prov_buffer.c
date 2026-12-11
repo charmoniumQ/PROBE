@@ -142,7 +142,7 @@ static int copy_to_store(int fd, struct Inode inode) {
 static struct InodeTable read_inodes;
 static struct InodeTable copied_or_overwritten_inodes;
 
-static void maybe_copy_to_store(enum AccessType access, int fd, struct Inode inode) {
+void maybe_copy_to_store(enum AccessType access, int fd, struct Inode inode) {
     enum CopyFiles mode = get_copy_files_mode();
     if ((mode == CopyFiles_Lazily || mode == CopyFiles_Eagerly)) {
         ASSERTF(inode.number <= (1L << 32),
