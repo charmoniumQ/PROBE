@@ -53,12 +53,23 @@
       lib = {inherit craneLib;};
 
       # Common arguments can be set here to avoid repeating them later
-      commonArgs = {
-        inherit src;
-        strictDeps = true;
-        CARGO_BUILD_TARGET = rust-target;
-        CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
-      };
+      commonArgs =
+        {
+          inherit src;
+          strictDeps = true;
+          CARGO_BUILD_TARGET = rust-target;
+          CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
+        }
+        // {
+          # C dependencies (e.g. libsqlite3-sys) are compiled by build scripts
+          # through cc-rs. Because $CC is set to the host (glibc) compiler,
+          # cc-rs uses it even when CARGO_BUILD_TARGET is musl, which produces
+          # objects referring to glibc-only symbols (open64, stat64,
+          # __memcpy_chk, ...) that musl does not provide at link time.
+          # Compile them with nixpkgs' musl compiler instead.
+          "CC_${nixpkgs.lib.replaceStrings ["-"] ["_"] rust-target}" = "${pkgs.pkgsMusl.stdenv.cc}/bin/cc";
+          # This ^ is needed for sqlite3 for nixstore for probe_headers nix file info
+        };
 
       # Build *just* the cargo dependencies (of the entire workspace),
       # so we can reuse all of that work (e.g. via cachix) when running in CI

@@ -20,6 +20,7 @@ bstr = { version = "1" }
 clap = { version = "4", features = ["cargo", "derive"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
+fastrand = { version = "2", features = ["js"] }
 foldhash = { version = "0.2" }
 gix-error = { version = "0.5", default-features = false, features = ["auto-chain-error", "bstr"] }
 hashbrown = { version = "0.17" }
@@ -30,7 +31,7 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 regex-syntax = { version = "0.8" }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
-serde_json = { version = "1", features = ["alloc"] }
+serde_json = { version = "1", features = ["alloc", "raw_value", "unbounded_depth"] }
 tracing-core = { version = "0.1" }
 
 [build-dependencies]
@@ -38,6 +39,7 @@ bstr = { version = "1" }
 clap = { version = "4", features = ["cargo", "derive"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "help", "std", "suggestions", "usage"] }
 crc32fast = { version = "1" }
+fastrand = { version = "2", features = ["js"] }
 foldhash = { version = "0.2" }
 gix-error = { version = "0.5", default-features = false, features = ["auto-chain-error", "bstr"] }
 hashbrown = { version = "0.17" }
@@ -48,7 +50,7 @@ regex-automata = { version = "0.4", default-features = false, features = ["dfa-o
 regex-syntax = { version = "0.8" }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", features = ["alloc"] }
-serde_json = { version = "1", features = ["alloc"] }
+serde_json = { version = "1", features = ["alloc", "raw_value", "unbounded_depth"] }
 syn = { version = "3", features = ["fold", "full"] }
 tracing-core = { version = "0.1" }
 

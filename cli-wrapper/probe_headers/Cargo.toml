@@ -38,6 +38,12 @@ which = "8.0.7"
 mailparse = "0.19.0"
 pure-magic = "0.5.2"
 magic-db = {version = "0.7.2", features = ["global"] }
+# TODO: switch to nixstore > 0.2.1
+# 0.2.1 depends on now-vulnerable packages
+# No newer release is available at the time of writing
+# But the tip of main removes the problematic dependencies.
+nixstore = { git = "https://github.com/Industrial/assay", rev = "fd6b48caed8ae1734a843998295355f4c1970f48" }
+nix-derivation = "0.6.1"
 
 [build-dependencies]
 cbindgen = "0.29.4"
