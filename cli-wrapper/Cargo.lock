@@ -2289,6 +2289,7 @@ dependencies = [
  "clap",
  "clap_builder",
  "crc32fast",
+ "fastrand",
  "foldhash",
  "gix-error",
  "hashbrown 0.17.2",
