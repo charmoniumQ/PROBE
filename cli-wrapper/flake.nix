@@ -68,6 +68,7 @@
           # __memcpy_chk, ...) that musl does not provide at link time.
           # Compile them with nixpkgs' musl compiler instead.
           "CC_${nixpkgs.lib.replaceStrings ["-"] ["_"] rust-target}" = "${pkgs.pkgsMusl.stdenv.cc}/bin/cc";
+          # This ^ is needed for sqlite3 for nixstore for probe_headers nix file info
         };
 
       # Build *just* the cargo dependencies (of the entire workspace),
